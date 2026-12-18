@@ -1,21 +1,36 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <limits.h>
 
+// Request themed standard controls in the executable built by the Cres compiler.
+#ifdef _MSC_VER
+#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
+
 // Numeric values shared with Window.cres. Zero means uninitialized/closed.
-typedef enum { WIDGET_LABEL = 1, WIDGET_BUTTON = 2, WIDGET_TEXTBOX = 3, WIDGET_BUTTON_BESIDE = 4 } WidgetKind;
-typedef enum { EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2 } EventKind;
+typedef enum { WIDGET_LABEL = 1, WIDGET_BUTTON = 2, WIDGET_TEXTBOX = 3, WIDGET_BUTTON_BESIDE = 4,
+               WIDGET_CHECKBOX = 5, WIDGET_COMBOBOX = 6 } WidgetKind;
+typedef enum { EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_CHECKED_CHANGED = 3,
+               EVENT_SELECTION_CHANGED = 4 } EventKind;
 
 typedef struct Event {
+    uint64_t sequence;
     EventKind kind;
     int32_t id;
     struct Event *next;
 } Event;
 
-typedef struct {
+typedef enum { THEME_SYSTEM, THEME_LIGHT, THEME_DARK } Theme;
+
+typedef struct Window {
+    struct Window *next;
+    int32_t id;
     DWORD thread;
     HWND hwnd;
     SRWLOCK lifetime;
@@ -23,6 +38,9 @@ typedef struct {
     int count;
     UINT dpi;
     HFONT font;
+    HANDLE controls_context;
+    Theme theme;
+    bool dark;
     int margin, gap, row_height;
     SIZE minimum;
     Event *first, *last;
@@ -31,6 +49,10 @@ typedef struct {
 
 static const wchar_t class_name[] = L"CresGui.Win32.Window";
 static __declspec(thread) DWORD last_error;
+// Only the owning thread links windows and appends events.
+static __declspec(thread) Window *windows;
+static __declspec(thread) int32_t last_id;
+static __declspec(thread) uint64_t sequence;
 
 int32_t cgw_error(void) {
     return (int32_t)last_error;
@@ -69,6 +91,7 @@ static void release_window(Window *window) {
         free(item);
     }
     if (window->font) DeleteObject(window->font);
+    if (window->controls_context) ReleaseActCtx(window->controls_context);
     free(window);
 }
 
@@ -80,11 +103,22 @@ static bool is_button(WidgetKind kind) {
     return kind == WIDGET_BUTTON || kind == WIDGET_BUTTON_BESIDE;
 }
 
+static void style_child(Window *window, HWND child, HFONT font) {
+    SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+    if (widget_kind(child) == WIDGET_TEXTBOX) {
+        int inset = MulDiv(6, window->dpi, 96);
+        SendMessageW(child, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(inset, inset));
+    }
+}
+
 static void update_font(Window *window, UINT dpi) {
     NONCLIENTMETRICSW metrics = {sizeof(metrics)};
     HFONT font = NULL;
-    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi))
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) {
+        if (metrics.lfMessageFont.lfHeight < 0)
+            metrics.lfMessageFont.lfHeight = min(metrics.lfMessageFont.lfHeight, -MulDiv(10, dpi, 72));
         font = CreateFontIndirectW(&metrics.lfMessageFont);
+    }
     HFONT old = window->font;
     window->font = font;
     window->dpi = dpi;
@@ -96,10 +130,10 @@ static void update_font(Window *window, UINT dpi) {
     SelectObject(dc, previous);
     ReleaseDC(window->hwnd, dc);
     window->gap = max(MulDiv(8, dpi, 96), tm.tmHeight / 2);
-    window->margin = 2 * window->gap;
-    window->row_height = max(MulDiv(30, dpi, 96), tm.tmHeight + 2 * window->gap);
+    window->margin = max(MulDiv(20, dpi, 96), 2 * window->gap);
+    window->row_height = max(MulDiv(32, dpi, 96), tm.tmHeight + 2 * window->gap);
     for (int id = 1; id <= window->count; ++id)
-        SendMessageW(GetDlgItem(window->hwnd, id), WM_SETFONT, (WPARAM)font, TRUE);
+        style_child(window, GetDlgItem(window->hwnd, id), font);
     if (old) DeleteObject(old);
 }
 
@@ -121,7 +155,8 @@ static void measure(Window *window) {
         int end = row_end(window, first);
         if (first > 1) height += window->gap;
         height += window->row_height;
-        if (is_button(widget_kind(GetDlgItem(hwnd, first)))) {
+        WidgetKind kind = widget_kind(GetDlgItem(hwnd, first));
+        if (is_button(kind) || kind == WIDGET_CHECKBOX) {
             int cell = MulDiv(80, window->dpi, 96);
             for (int id = first; id < end; ++id) {
                 HWND button = GetDlgItem(hwnd, id);
@@ -160,7 +195,20 @@ static void layout(Window *window) {
         int x = window->margin;
         for (int id = first; id < end; ++id) {
             int width = max(1, available / (end - id));
-            MoveWindow(GetDlgItem(window->hwnd, id), x, y, width, window->row_height, TRUE);
+            HWND child = GetDlgItem(window->hwnd, id);
+            // The combo height includes its popup. Only the closed field occupies a row.
+            int rows = widget_kind(child) == WIDGET_COMBOBOX ? 8 : 1;
+            MoveWindow(child, x, y, width, rows * window->row_height, TRUE);
+            if (rows > 1) {
+                // Account for the actual theme border around the selection field.
+                RECT bounds;
+                int field = (int)SendMessageW(child, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
+                if (field > 0 && GetWindowRect(child, &bounds)) {
+                    int delta = window->row_height - (bounds.bottom - bounds.top);
+                    if (delta && field + delta > 0)
+                        SendMessageW(child, CB_SETITEMHEIGHT, (WPARAM)-1, field + delta);
+                }
+            }
             available -= width;
             x += width + window->gap;
         }
@@ -193,6 +241,7 @@ static void enqueue(Window *window, EventKind kind, int32_t id) {
         window->event_error = ERROR_OUTOFMEMORY;
         return;
     }
+    item->sequence = ++sequence;
     item->kind = kind;
     item->id = id;
     if (window->last) window->last->next = item;
@@ -200,11 +249,57 @@ static void enqueue(Window *window, EventKind kind, int32_t id) {
     window->last = item;
 }
 
+static bool use_dark(Theme theme) {
+    HIGHCONTRASTW contrast = {sizeof(contrast)};
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) ||
+        (contrast.dwFlags & HCF_HIGHCONTRASTON) || !IsThemeActive()) return false;
+    if (theme != THEME_SYSTEM) return theme == THEME_DARK;
+    DWORD light = 1, size = sizeof(light);
+    return RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS && !light;
+}
+
+static void theme_child(HWND child, bool dark) {
+    WidgetKind kind = widget_kind(child);
+    if (kind == WIDGET_LABEL) return;
+    const wchar_t *name = kind == WIDGET_COMBOBOX || kind == WIDGET_TEXTBOX
+        ? L"DarkMode_CFD" : L"DarkMode_Explorer";
+    SetWindowTheme(child, dark ? name : NULL, NULL);
+    if (kind == WIDGET_COMBOBOX) {
+        COMBOBOXINFO info = {sizeof(info)};
+        if (GetComboBoxInfo(child, &info) && info.hwndList)
+            SetWindowTheme(info.hwndList, dark ? L"DarkMode_Explorer" : NULL, NULL);
+    }
+}
+
+static void refresh_theme(Window *window) {
+    bool dark = use_dark(window->theme);
+    if (dark == window->dark) return;
+    window->dark = dark;
+    BOOL value = dark;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE, also build with older Windows SDKs.
+    DwmSetWindowAttribute(window->hwnd, 20, &value, sizeof(value));
+    for (int id = 1; id <= window->count; ++id)
+        theme_child(GetDlgItem(window->hwnd, id), dark);
+    layout(window);
+    RedrawWindow(window->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+}
+
+static HBRUSH dark_brush(HDC dc, bool field) {
+    COLORREF color = field ? RGB(50, 50, 50) : RGB(32, 32, 32);
+    SetBkColor(dc, color);
+    SetDCBrushColor(dc, color);
+    return GetStockObject(DC_BRUSH);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Window *window = (Window *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
         window = ((CREATESTRUCTW *)lp)->lpCreateParams;
         window->hwnd = hwnd;
+        window->next = windows;
+        windows = window;
         InterlockedIncrement(&window->references);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)window);
     }
@@ -221,9 +316,33 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         resize_form(window, (RECT *)lp);
         return 0;
     case WM_SETTINGCHANGE:
+        refresh_theme(window);
         if (wp == SPI_SETNONCLIENTMETRICS && window->dpi) {
             update_font(window, window->dpi);
             resize_form(window, NULL);
+        }
+        break;
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+        refresh_theme(window);
+        break;
+    case WM_ERASEBKGND:
+        if (window->dark) {
+            RECT client;
+            GetClientRect(hwnd, &client);
+            FillRect((HDC)wp, &client, dark_brush((HDC)wp, false));
+            return 1;
+        }
+        break;
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (window->dark) {
+            WidgetKind kind = widget_kind((HWND)lp);
+            SetTextColor((HDC)wp, IsWindowEnabled((HWND)lp) ? RGB(245,245,245) : RGB(170,170,170));
+            return (LRESULT)dark_brush((HDC)wp, msg == WM_CTLCOLORLISTBOX ||
+                kind == WIDGET_TEXTBOX || kind == WIDGET_COMBOBOX);
         }
         break;
     case WM_SIZE:
@@ -240,11 +359,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (kind == WIDGET_TEXTBOX && HIWORD(wp) == EN_CHANGE) {
                 // Single-line EDIT also sends this for SetWindowTextW.
                 enqueue(window, EVENT_TEXT_CHANGED, LOWORD(wp));
+            } else if (kind == WIDGET_CHECKBOX && HIWORD(wp) == BN_CLICKED && IsWindowEnabled(child)) {
+                enqueue(window, EVENT_CHECKED_CHANGED, LOWORD(wp));
+            } else if (kind == WIDGET_COMBOBOX && HIWORD(wp) == CBN_SELCHANGE && IsWindowEnabled(child)) {
+                enqueue(window, EVENT_SELECTION_CHANGED, LOWORD(wp));
             }
             return 0;
         }
         break;
-    case WM_NCDESTROY:
+    case WM_NCDESTROY: {
+        Window **link = &windows;
+        while (*link != window) link = &(*link)->next;
+        *link = window->next;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         AcquireSRWLockExclusive(&window->lifetime);
         window->hwnd = NULL;
@@ -252,12 +378,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         release_window(window);
         break;
     }
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 void *cgw_open(const char *title, int32_t width, int32_t height) {
     if (width <= 0 || height <= 0) {
         fail(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    if (last_id == INT32_MAX) {
+        fail(ERROR_ARITHMETIC_OVERFLOW);
         return NULL;
     }
     WNDCLASSW cls = {0};
@@ -278,6 +409,7 @@ void *cgw_open(const char *title, int32_t width, int32_t height) {
         fail(ERROR_OUTOFMEMORY);
         return NULL;
     }
+    window->id = ++last_id;
     window->references = 1;
     InitializeSRWLock(&window->lifetime);
     window->thread = GetCurrentThreadId();
@@ -291,6 +423,7 @@ void *cgw_open(const char *title, int32_t width, int32_t height) {
     }
     if (hwnd) {
         update_font(window, GetDpiForWindow(hwnd));
+        refresh_theme(window);
         measure(window);
         SetWindowPos(hwnd, NULL, 0, 0, max(window->minimum.cx, MulDiv(width, window->dpi, 96)),
             max(window->minimum.cy, MulDiv(height, window->dpi, 96)),
@@ -313,6 +446,36 @@ static bool valid(Window *window) {
     return true;
 }
 
+int32_t cgw_set_theme(void *handle, int32_t theme) {
+    Window *window = handle;
+    if (!valid(window)) return -1;
+    if (theme < THEME_SYSTEM || theme > THEME_DARK) return fail(ERROR_INVALID_PARAMETER);
+    window->theme = (Theme)theme;
+    refresh_theme(window);
+    return 0;
+}
+
+int32_t cgw_dark(void *handle) {
+    Window *window = handle;
+    return valid(window) ? window->dark : -1;
+}
+
+// A DLL loaded by the interpreter cannot set the executable manifest.
+// Scope the shell visual-styles context to control creation. Resource 124
+// is optional, so keep the default controls if Windows does not provide it.
+static HANDLE controls_context(void) {
+    wchar_t path[MAX_PATH];
+    UINT length = GetSystemDirectoryW(path, MAX_PATH);
+    if (!length || length >= MAX_PATH - 12) return NULL;
+    lstrcatW(path, L"\\shell32.dll");
+    ACTCTXW context = {sizeof(context)};
+    context.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
+    context.lpSource = path;
+    context.lpResourceName = MAKEINTRESOURCEW(124);
+    HANDLE handle = CreateActCtxW(&context);
+    return handle == INVALID_HANDLE_VALUE ? NULL : handle;
+}
+
 int32_t cgw_add(void *handle, const char *text, int32_t kind) {
     Window *window = handle;
     if (!valid(window)) return -1;
@@ -332,9 +495,17 @@ int32_t cgw_add(void *handle, const char *text, int32_t kind) {
         className = L"BUTTON";
         style |= WS_TABSTOP | BS_PUSHBUTTON;
         break;
+    case WIDGET_CHECKBOX:
+        className = L"BUTTON";
+        style |= WS_TABSTOP | BS_AUTOCHECKBOX;
+        break;
+    case WIDGET_COMBOBOX:
+        className = L"COMBOBOX";
+        style |= WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS;
+        break;
     case WIDGET_TEXTBOX:
         className = L"EDIT";
-        style |= WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL;
+        style |= WS_TABSTOP | ES_AUTOHSCROLL;
         break;
     default:
         return fail(ERROR_INVALID_PARAMETER);
@@ -343,9 +514,14 @@ int32_t cgw_add(void *handle, const char *text, int32_t kind) {
     if (!caption) return -1;
     int id = window->count + 1;
     DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window->hwnd));
-    HWND child = CreateWindowExW(0, className, caption, style,
+    DWORD exStyle = kind == WIDGET_TEXTBOX ? WS_EX_CLIENTEDGE : 0;
+    if (!window->count && !window->controls_context) window->controls_context = controls_context();
+    ULONG_PTR cookie;
+    BOOL active = window->controls_context && ActivateActCtx(window->controls_context, &cookie);
+    HWND child = CreateWindowExW(exStyle, className, caption, style,
         0, 0, 0, 0, window->hwnd, (HMENU)(INT_PTR)id, GetModuleHandleW(NULL), NULL);
     if (!child) fail(GetLastError());
+    if (active) DeactivateActCtx(0, cookie);
     if (old) SetThreadDpiAwarenessContext(old);
     free(caption);
     if (!child) return -1;
@@ -356,10 +532,68 @@ int32_t cgw_add(void *handle, const char *text, int32_t kind) {
         return fail(error);
     }
     window->count = id;
+    if (window->dark) theme_child(child, true);
     HFONT font = window->font ? window->font : GetStockObject(DEFAULT_GUI_FONT);
-    SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+    style_child(window, child, font);
     resize_form(window, NULL);
     return id;
+}
+
+static HWND checked_widget(Window *window, int32_t id, WidgetKind expected) {
+    if (!valid(window)) return NULL;
+    HWND child = id > 0 && id <= window->count ? GetDlgItem(window->hwnd, id) : NULL;
+    if (!child || widget_kind(child) != expected) {
+        fail(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    return child;
+}
+
+int32_t cgw_checked(void *handle, int32_t id) {
+    HWND child = checked_widget(handle, id, WIDGET_CHECKBOX);
+    if (!child) return -1;
+    return SendMessageW(child, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+int32_t cgw_set_checked(void *handle, int32_t id, bool value) {
+    int32_t previous = cgw_checked(handle, id);
+    if (previous < 0) return -1;
+    if (previous == value) return 0;
+    Window *window = handle;
+    SendMessageW(GetDlgItem(window->hwnd, id), BM_SETCHECK, value ? BST_CHECKED : BST_UNCHECKED, 0);
+    enqueue(window, EVENT_CHECKED_CHANGED, id);
+    return 0;
+}
+
+int32_t cgw_add_item(void *handle, int32_t id, const char *text) {
+    HWND child = checked_widget(handle, id, WIDGET_COMBOBOX);
+    if (!child) return -1;
+    wchar_t *item = wide(text);
+    if (!item) return -1;
+    LRESULT index = SendMessageW(child, CB_ADDSTRING, 0, (LPARAM)item);
+    free(item);
+    if (index < 0) return fail(index == CB_ERRSPACE ? ERROR_OUTOFMEMORY : ERROR_INVALID_PARAMETER);
+    return (int32_t)index;
+}
+
+// Reserve negative results for errors at the FFI boundary.
+int32_t cgw_selection(void *handle, int32_t id) {
+    HWND child = checked_widget(handle, id, WIDGET_COMBOBOX);
+    if (!child) return -1;
+    return (int32_t)SendMessageW(child, CB_GETCURSEL, 0, 0) + 1;
+}
+
+int32_t cgw_select(void *handle, int32_t id, int32_t index) {
+    HWND child = checked_widget(handle, id, WIDGET_COMBOBOX);
+    if (!child) return -1;
+    if (index < -1 || index >= SendMessageW(child, CB_GETCOUNT, 0, 0))
+        return fail(ERROR_INVALID_PARAMETER);
+    if (index == SendMessageW(child, CB_GETCURSEL, 0, 0)) return 0;
+    // CB_SETCURSEL does not notify the owner and returns CB_ERR when clearing.
+    if (SendMessageW(child, CB_SETCURSEL, (WPARAM)index, 0) == CB_ERR && index != -1)
+        return fail(ERROR_INVALID_PARAMETER);
+    enqueue(handle, EVENT_SELECTION_CHANGED, id);
+    return 0;
 }
 
 int32_t cgw_set_enabled(void *handle, int32_t id, bool enabled) {
@@ -394,13 +628,32 @@ int32_t cgw_set_text(void *handle, int32_t id, const char *text) {
     Window *window = handle;
     if (!valid(window)) return -1;
     if (id < 1 || id > window->count) return fail(ERROR_INVALID_PARAMETER);
+    HWND child = GetDlgItem(window->hwnd, id);
+    WidgetKind kind = widget_kind(child);
+    if (kind == WIDGET_COMBOBOX) return fail(ERROR_INVALID_PARAMETER);
     wchar_t *caption = wide(text);
     if (!caption) return -1;
-    BOOL ok = SetWindowTextW(GetDlgItem(window->hwnd, id), caption);
+    BOOL ok = SetWindowTextW(child, caption);
     if (!ok) fail(GetLastError());
     free(caption);
-    if (ok && is_button(widget_kind(GetDlgItem(window->hwnd, id)))) resize_form(window, NULL);
+    if (ok && (is_button(kind) || kind == WIDGET_CHECKBOX)) resize_form(window, NULL);
     return ok ? 0 : -1;
+}
+
+static char *take_utf8(wchar_t *buffer) {
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, -1, NULL, 0, NULL, NULL);
+    char *result = NULL;
+    if (!size) {
+        fail(GetLastError());
+    } else if (!(result = malloc((size_t)size))) {
+        fail(ERROR_OUTOFMEMORY);
+    } else if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, -1, result, size, NULL, NULL)) {
+        fail(GetLastError());
+        free(result);
+        result = NULL;
+    }
+    free(buffer);
+    return result;
 }
 
 // NativeText owns the UTF-8 bytes until Cres has copied cgw_text_value.
@@ -435,19 +688,31 @@ void *cgw_get_text(void *handle, int32_t id) {
         return NULL;
     }
     buffer[copied] = 0;
-    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, -1, NULL, 0, NULL, NULL);
-    char *result = NULL;
-    if (!size) {
-        fail(GetLastError());
-    } else if (!(result = malloc((size_t)size))) {
+    return take_utf8(buffer);
+}
+
+void *cgw_open_file(void *handle) {
+    Window *window = handle;
+    if (!valid(window)) return NULL;
+    OPENFILENAMEW dialog = {0};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window->hwnd;
+    dialog.nMaxFile = 32768;
+    dialog.lpstrFile = calloc(dialog.nMaxFile, sizeof(wchar_t));
+    if (!dialog.lpstrFile) {
         fail(ERROR_OUTOFMEMORY);
-    } else if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, buffer, -1, result, size, NULL, NULL)) {
-        fail(GetLastError());
-        free(result);
-        result = NULL;
+        return NULL;
     }
-    free(buffer);
-    return result;
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                   OFN_NOCHANGEDIR | OFN_HIDEREADONLY | OFN_DONTADDTORECENT;
+    DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window->hwnd));
+    BOOL selected = GetOpenFileNameW(&dialog);
+    DWORD error = selected ? 0 : CommDlgExtendedError();
+    if (old) SetThreadDpiAwarenessContext(old);
+    if (selected) return take_utf8(dialog.lpstrFile);
+    free(dialog.lpstrFile);
+    last_error = error; // Zero uniquely identifies cancellation for a null result.
+    return NULL;
 }
 
 const char *cgw_text_value(void *text) {
@@ -469,17 +734,32 @@ int32_t cgw_show(void *handle) {
     return 0;
 }
 
-int32_t cgw_wait(void *handle) {
-    Window *window = handle;
-    if (window->thread != GetCurrentThreadId()) return fail(ERROR_INVALID_THREAD_ID);
-    while (window->hwnd) {
-        if (window->event_error) return fail(window->event_error);
-        if (window->first) {
-            Event *item = window->first;
-            // Low 16 bits: widget ID. Next 15 bits: kind. Negative: error.
-            int32_t result = (item->kind << 16) | item->id;
-            window->first = item->next;
-            if (!window->first) window->last = NULL;
+int32_t cgw_window_id(void *handle) {
+    return ((Window *)handle)->id;
+}
+
+// Merge the heads of the per-window queues without consuming other windows'
+// events when a caller waits for a specific window.
+static Window *pending(Window *target) {
+    if (target) return target->first || target->event_error ? target : NULL;
+    Window *oldest = NULL;
+    for (Window *w = windows; w; w = w->next) {
+        if (w->event_error) return w;
+        if (w->first && (!oldest || w->first->sequence < oldest->first->sequence))
+            oldest = w;
+    }
+    return oldest;
+}
+
+static int64_t wait_event(Window *target) {
+    while (target ? target->hwnd != NULL : windows != NULL) {
+        Window *source = pending(target);
+        if (source) {
+            if (source->event_error) return fail(source->event_error);
+            Event *item = source->first;
+            int64_t result = ((int64_t)source->id << 32) | (item->kind << 16) | item->id;
+            source->first = item->next;
+            if (!source->first) source->last = NULL;
             free(item);
             return result;
         }
@@ -490,15 +770,28 @@ int32_t cgw_wait(void *handle) {
                 PostQuitMessage((int)msg.wParam);
                 return 0;
             }
-            if (window->hwnd && IsDialogMessageW(window->hwnd, &msg)) continue;
+            HWND root = msg.hwnd ? GetAncestor(msg.hwnd, GA_ROOT) : NULL;
+            Window *owner = windows;
+            while (owner && owner->hwnd != root) owner = owner->next;
+            if (owner && IsDialogMessageW(root, &msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
-        } else if (window->hwnd && !window->first && !window->event_error) {
+        } else if ((target ? target->hwnd != NULL : windows != NULL) && !pending(target)) {
             if (MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
                 == WAIT_FAILED) return fail(GetLastError());
         }
     }
     return 0;
+}
+
+int64_t cgw_wait(void *handle) {
+    Window *window = handle;
+    if (window->thread != GetCurrentThreadId()) return fail(ERROR_INVALID_THREAD_ID);
+    return wait_event(window);
+}
+
+int64_t cgw_wait_any(void) {
+    return wait_event(NULL);
 }
 
 int32_t cgw_close(void *handle) {

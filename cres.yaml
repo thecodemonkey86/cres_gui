@@ -7,4 +7,4 @@ native: true
 nativeLibraries:
   - name: cresgui_win32
     sources: [native/cresgui_win32.c]
-    libsWindows: [user32, gdi32]
+    libsWindows: [user32, gdi32, comdlg32, advapi32, dwmapi, uxtheme]

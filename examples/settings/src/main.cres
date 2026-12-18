@@ -1,0 +1,44 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+i32 main(string[] args) {
+    Window window = Window::open("Einstellungen", 520, 340);
+    i32 notify = window.addCheckBox("Benachrichtigungen anzeigen");
+    discard window.addLabel("Sprache");
+    i32 language = window.addComboBox();
+    discard window.addItem(language, "Deutsch");
+    discard window.addItem(language, "English");
+    discard window.addItem(language, "Français");
+    discard window.addItem(language, "日本語");
+    i32 summary = window.addLabel("");
+    i32 browse = window.addButton("Datei auswählen…");
+    i32 file = window.addTextBox("");
+    window.setSelectedIndex(language, 0);
+    window.show();
+    while (true) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null) {
+            break;
+        }
+        if (event.kind == GuiEventKind::CheckedChanged || event.kind == GuiEventKind::SelectionChanged) {
+            string status = "aus";
+            if (window.isChecked(notify)) {
+                status = "an";
+            }
+            string selected = window.getText(language);
+            window.setText(summary, selected + " – Benachrichtigungen " + status);
+        } else if (event.kind == GuiEventKind::Click && event.widgetId == browse) {
+            try {
+                string? path = window.openFileDialog();
+                if (path != null) {
+                    window.setText(file, path);
+                }
+            } catch (GuiException e) {
+                window.setText(file, e.message);
+            }
+        }
+    }
+    return 0;
+}

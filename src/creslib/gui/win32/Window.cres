@@ -7,13 +7,23 @@ extern("cresgui_win32") class Win32 {
 public:
     static own NativeWindow? cgw_open(string title, i32 width, i32 height);
     static i32 cgw_add(mut NativeWindow window, string text, i32 kind);
+    static i32 cgw_checked(mut NativeWindow window, i32 id);
+    static i32 cgw_set_checked(mut NativeWindow window, i32 id, bool value);
+    static i32 cgw_add_item(mut NativeWindow window, i32 id, string text);
+    static i32 cgw_selection(mut NativeWindow window, i32 id);
+    static i32 cgw_select(mut NativeWindow window, i32 id, i32 index);
+    static own NativeText? cgw_open_file(mut NativeWindow window);
     static i32 cgw_set_text(mut NativeWindow window, i32 id, string text);
     static i32 cgw_set_enabled(mut NativeWindow window, i32 id, bool enabled);
     static i32 cgw_set_focus(mut NativeWindow window, i32 id);
     static own NativeText? cgw_get_text(mut NativeWindow window, i32 id);
     static string cgw_text_value(NativeText text);
     static i32 cgw_show(mut NativeWindow window);
-    static i32 cgw_wait(mut NativeWindow window);
+    static i32 cgw_set_theme(mut NativeWindow window, i32 theme);
+    static i32 cgw_dark(mut NativeWindow window);
+    static i32 cgw_window_id(NativeWindow window);
+    static i64 cgw_wait(mut NativeWindow window);
+    static i64 cgw_wait_any();
     static i32 cgw_close(mut NativeWindow window);
     static i32 cgw_error();
 }
@@ -28,14 +38,23 @@ public:
     }
 }
 
-export enum GuiEventKind { Click, TextChanged }
+export enum GuiEventKind { Click, TextChanged, CheckedChanged, SelectionChanged }
+export enum WindowTheme { System, Light, Dark }
 
 export class GuiEvent {
 public:
     GuiEventKind kind;
     i32 widgetId;
+    i32 windowId;
 
     constructor(GuiEventKind kind, i32 widgetId) {
+        this.windowId = 0;
+        this.kind = kind;
+        this.widgetId = widgetId;
+    }
+
+    constructor(GuiEventKind kind, i32 widgetId, i32 windowId) {
+        this.windowId = windowId;
         this.kind = kind;
         this.widgetId = widgetId;
     }
@@ -88,6 +107,50 @@ public:
         return Window::check(Win32::cgw_add(mut handle, initialText, widgetTextBox), "addTextBox");
     }
 
+    i32 addCheckBox(string text) mut {
+        const i32 widgetCheckBox = 5;
+        return Window::check(Win32::cgw_add(mut handle, text, widgetCheckBox), "addCheckBox");
+    }
+
+    bool isChecked(i32 id) mut {
+        return Window::check(Win32::cgw_checked(mut handle, id), "isChecked") != 0;
+    }
+
+    void setChecked(i32 id, bool value) mut {
+        discard Window::check(Win32::cgw_set_checked(mut handle, id, value), "setChecked");
+    }
+
+    i32 addComboBox() mut {
+        const i32 widgetComboBox = 6;
+        return Window::check(Win32::cgw_add(mut handle, "", widgetComboBox), "addComboBox");
+    }
+
+    i32 addItem(i32 id, string text) mut {
+        return Window::check(Win32::cgw_add_item(mut handle, id, text), "addItem");
+    }
+
+    // Nullbasierter Index, -1 bedeutet keine Auswahl.
+    i32 getSelectedIndex(i32 id) mut {
+        return Window::check(Win32::cgw_selection(mut handle, id), "getSelectedIndex") - 1;
+    }
+
+    void setSelectedIndex(i32 id, i32 index) mut {
+        discard Window::check(Win32::cgw_select(mut handle, id, index), "setSelectedIndex");
+    }
+
+    // Vollständiger Pfad bei Auswahl, null bei Abbruch, GuiException bei Fehlern.
+    string? openFileDialog() mut {
+        NativeText? path = Win32::cgw_open_file(mut handle);
+        if (path == null) {
+            i32 code = Win32::cgw_error();
+            if (code != 0) {
+                throw new GuiException("openFileDialog", code);
+            }
+            return null;
+        }
+        return Win32::cgw_text_value(path);
+    }
+
     string getText(i32 id) mut {
         NativeText? text = Win32::cgw_get_text(mut handle, id);
         if (text == null) {
@@ -106,34 +169,78 @@ public:
         discard Window::check(Win32::cgw_set_enabled(mut handle, id, enabled), "setEnabled");
     }
 
-    // Nach show() für aktive Buttons und Textfelder.
+    // Nach show() für aktive, fokussierbare Steuerelemente.
     void setFocus(i32 id) mut {
         discard Window::check(Win32::cgw_set_focus(mut handle, id), "setFocus");
+    }
+
+    // Standard ist System. Windows-Kontrastdesigns haben immer Vorrang.
+    void setTheme(WindowTheme theme) mut {
+        i32 mode = 0;
+        if (theme == WindowTheme::Light) {
+            mode = 1;
+        } else if (theme == WindowTheme::Dark) {
+            mode = 2;
+        }
+        discard Window::check(Win32::cgw_set_theme(mut handle, mode), "setTheme");
+    }
+
+    bool isDarkMode() mut {
+        return Window::check(Win32::cgw_dark(mut handle), "isDarkMode") != 0;
     }
 
     void show() mut {
         discard Window::check(Win32::cgw_show(mut handle), "show");
     }
 
-    // Liefert Ereignisse in Eingangsreihenfolge. Nach dem Schließen immer null.
+    // Auf dem UI-Thread eindeutig, auch nach close() noch lesbar.
+    i32 windowId() {
+        return Win32::cgw_window_id(handle);
+    }
+
+    // Wartet ausschließlich auf dieses Fenster. Nach dem Schließen immer null.
     own GuiEvent? waitEvent() mut {
-        i32 result = Window::check(Win32::cgw_wait(mut handle), "waitEvent");
-        if (result == 0) {
+        return Window::decode(Win32::cgw_wait(mut handle), "waitEvent");
+    }
+
+    // Alle offenen Fenster dieses Threads, bis das letzte geschlossen ist.
+    static own GuiEvent? waitAnyEvent() {
+        return Window::decode(Win32::cgw_wait_any(), "waitAnyEvent");
+    }
+
+private:
+    static own GuiEvent? decode(i64 packed, string operation) {
+        if (packed < 0) {
+            throw new GuiException(operation, Win32::cgw_error());
+        }
+        if (packed == 0) {
             return null;
         }
-        // cgw_wait reserviert die unteren 16 Bit für die Widget-ID.
+        // Obere 32 Bit Fenster-ID, darunter je 16 Bit Ereignisart und Widget-ID.
+        const i64 windowRange = 4294967296;
+        i32 windowId = cast<i32>(packed / windowRange);
+        i32 result = cast<i32>(packed % windowRange);
         const i32 idRange = 65536;
         const i32 eventClick = 1;
         const i32 eventTextChanged = 2;
+        const i32 eventCheckedChanged = 3;
+        const i32 eventSelectionChanged = 4;
         if (result / idRange == eventClick) {
-            return new GuiEvent(GuiEventKind::Click, result % idRange);
+            return new GuiEvent(GuiEventKind::Click, result % idRange, windowId);
         }
         if (result / idRange == eventTextChanged) {
-            return new GuiEvent(GuiEventKind::TextChanged, result % idRange);
+            return new GuiEvent(GuiEventKind::TextChanged, result % idRange, windowId);
         }
-        throw new GuiException("waitEvent: unknown event kind", 13);
+        if (result / idRange == eventCheckedChanged) {
+            return new GuiEvent(GuiEventKind::CheckedChanged, result % idRange, windowId);
+        }
+        if (result / idRange == eventSelectionChanged) {
+            return new GuiEvent(GuiEventKind::SelectionChanged, result % idRange, windowId);
+        }
+        throw new GuiException(operation + ": unknown event kind", 13);
     }
 
+public:
     // Mehrfaches Schließen ist zulässig.
     void close() mut {
         discard Window::check(Win32::cgw_close(mut handle), "close");

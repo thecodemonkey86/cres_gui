@@ -1,0 +1,16 @@
+# Erwartet: Ausgabe "routed\nclosed"; Exit-Code 0
+name: windowtest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: window_test
+    sources: [native/windows_test.c]
+    libsWindows: [user32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

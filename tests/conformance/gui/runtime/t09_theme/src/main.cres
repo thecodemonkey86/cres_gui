@@ -1,0 +1,74 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.WindowTheme;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+using creslib.gui.win32.GuiException;
+
+extern("theme_test") class Test {
+public:
+    static bool test_can_dark();
+    static bool test_system_dark();
+    static bool test_colors(bool dark);
+}
+
+i32 main(string[] args) {
+    Window a = Window::open("A", 320, 260);
+    Window b = Window::open("B", 320, 180);
+    bool systemDark = Test::test_system_dark();
+    bool canDark = Test::test_can_dark();
+    if (a.isDarkMode() != systemDark || b.isDarkMode() != systemDark) {
+        return 1;
+    }
+    print("system");
+    a.setTheme(WindowTheme::Dark);
+    b.setTheme(WindowTheme::Light);
+    i32 field = a.addTextBox("Grüße");
+    i32 check = a.addCheckBox("Aktiv");
+    i32 list = a.addComboBox();
+    discard a.addItem(list, "Deutsch");
+    discard a.addButton("Weiter");
+    a.setChecked(check, true);
+    a.setSelectedIndex(list, 0);
+    b.show();
+    a.show();
+    a.setFocus(field);
+    if (!Test::test_colors(canDark) || a.isDarkMode() != canDark || b.isDarkMode()) {
+        return 2;
+    }
+    a.setTheme(WindowTheme::Light);
+    if (!Test::test_colors(false) || a.isDarkMode()) {
+        return 3;
+    }
+    a.setTheme(WindowTheme::Dark);
+    a.setTheme(WindowTheme::Dark);
+    if (!Test::test_colors(canDark) || !a.isChecked(check) ||
+        a.getSelectedIndex(list) != 0 || a.getText(field) != "Grüße") {
+        return 4;
+    }
+    a.setTheme(WindowTheme::System);
+    if (!Test::test_colors(systemDark) || a.isDarkMode() != systemDark || b.isDarkMode()) {
+        return 5;
+    }
+    a.setText(field, "Ende");
+    GuiEvent? first = a.waitEvent();
+    GuiEvent? second = a.waitEvent();
+    GuiEvent? third = a.waitEvent();
+    if (first == null || first.kind != GuiEventKind::CheckedChanged ||
+        second == null || second.kind != GuiEventKind::SelectionChanged ||
+        third == null || third.kind != GuiEventKind::TextChanged) {
+        return 6;
+    }
+    print("themes");
+    a.close();
+    b.close();
+    try {
+        a.setTheme(WindowTheme::Dark);
+        return 7;
+    } catch (GuiException e) {
+        if (e.nativeCode != 1400) {
+            return 8;
+        }
+    }
+    print("closed");
+    return 0;
+}

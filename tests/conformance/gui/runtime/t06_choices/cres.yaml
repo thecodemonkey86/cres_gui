@@ -1,0 +1,16 @@
+# Erwartet: Ausgabe "choices\ndialog"; Exit-Code 0
+name: choicetest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: choice_test
+    sources: [native/choices.c]
+    libsWindows: [user32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

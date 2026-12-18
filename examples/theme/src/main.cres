@@ -1,0 +1,46 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.WindowTheme;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+i32 main(string[] args) {
+    Window window = Window::open("Darstellung", 440, 310);
+    discard window.addLabel("App-Design");
+    i32 theme = window.addComboBox();
+    discard window.addItem(theme, "Windows-Einstellung");
+    discard window.addItem(theme, "Hell");
+    discard window.addItem(theme, "Dunkel");
+    window.setSelectedIndex(theme, 0);
+    i32 preview = window.addCheckBox("Eingabe aktivieren");
+    window.setChecked(preview, true);
+    i32 field = window.addTextBox("Grüße aus München");
+    i32 clear = window.addButton("Leeren");
+    i32 closeButton = window.addButtonBeside("Schließen");
+    window.show();
+    while (true) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null) {
+            break;
+        }
+        if (event.kind == GuiEventKind::SelectionChanged) {
+            i32 index = window.getSelectedIndex(theme);
+            if (index == 2) {
+                window.setTheme(WindowTheme::Dark);
+            } else if (index == 1) {
+                window.setTheme(WindowTheme::Light);
+            } else {
+                window.setTheme(WindowTheme::System);
+            }
+        } else if (event.kind == GuiEventKind::CheckedChanged) {
+            bool enabled = window.isChecked(preview);
+            window.setEnabled(field, enabled);
+            window.setEnabled(clear, enabled);
+        } else if (event.kind == GuiEventKind::Click && event.widgetId == clear) {
+            window.setText(field, "");
+            window.setFocus(field);
+        } else if (event.kind == GuiEventKind::Click && event.widgetId == closeButton) {
+            window.close();
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,101 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("choice_test") class Test {
+public:
+    static bool test_choices(i32 box, i32 list, i32 button);
+    static bool test_start(bool choose);
+    static bool test_finish();
+    static string test_expected();
+}
+
+class Events {
+public:
+    static bool next(mut Window window, GuiEventKind kind, i32 id) {
+        GuiEvent? event = window.waitEvent();
+        return event != null && event.kind == kind && event.widgetId == id;
+    }
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres Choices", 400, 240);
+    i32 box = window.addCheckBox("Aktiv");
+    i32 list = window.addComboBox();
+    i32 button = window.addButton("OK");
+    if (window.isChecked(box) || window.getSelectedIndex(list) != -1) {
+        return 1;
+    }
+    if (window.addItem(list, "Zürich") != 0 || window.addItem(list, "東京 😀") != 1) {
+        return 2;
+    }
+    window.setChecked(box, true);
+    window.setChecked(box, true);
+    window.setSelectedIndex(list, 1);
+    window.setSelectedIndex(list, 1);
+    if (!window.isChecked(box) || window.getText(list) != "東京 😀") {
+        return 3;
+    }
+    try {
+        window.setSelectedIndex(list, 2);
+        return 4;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87 || window.getSelectedIndex(list) != 1) {
+            return 5;
+        }
+    }
+    try {
+        discard window.isChecked(button);
+        return 6;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 7;
+        }
+    }
+    window.setSelectedIndex(list, -1);
+    if (window.getSelectedIndex(list) != -1 || window.getText(list) != "") {
+        return 8;
+    }
+    window.setSelectedIndex(list, 0);
+    window.show();
+    window.setFocus(list);
+    if (!Test::test_choices(box, list, button) || window.isChecked(box) || window.getSelectedIndex(list) != 1) {
+        return 9;
+    }
+    if (!Events::next(mut window, GuiEventKind::CheckedChanged, box) ||
+        !Events::next(mut window, GuiEventKind::SelectionChanged, list) ||
+        !Events::next(mut window, GuiEventKind::SelectionChanged, list) ||
+        !Events::next(mut window, GuiEventKind::SelectionChanged, list) ||
+        !Events::next(mut window, GuiEventKind::CheckedChanged, box) ||
+        !Events::next(mut window, GuiEventKind::SelectionChanged, list) ||
+        !Events::next(mut window, GuiEventKind::Click, button)) {
+        return 10;
+    }
+    print("choices");
+    if (!Test::test_start(true)) {
+        return 11;
+    }
+    string? path = window.openFileDialog();
+    if (!Test::test_finish() || path == null || path != Test::test_expected()) {
+        return 12;
+    }
+    if (!Test::test_start(false)) {
+        return 13;
+    }
+    string? cancelled = window.openFileDialog();
+    if (!Test::test_finish() || cancelled != null) {
+        return 14;
+    }
+    window.close();
+    try {
+        discard window.openFileDialog();
+        return 15;
+    } catch (GuiException e) {
+        if (e.nativeCode != 1400) {
+            return 16;
+        }
+    }
+    print("dialog");
+    return 0;
+}

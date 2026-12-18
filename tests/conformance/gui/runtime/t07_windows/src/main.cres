@@ -1,0 +1,66 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("window_test") class Test {
+public:
+    static bool test_windows(i32 id);
+}
+
+class Check {
+public:
+    static bool click(GuiEvent? event, i32 windowId, i32 button) {
+        return event != null && event.kind == GuiEventKind::Click &&
+            event.windowId == windowId && event.widgetId == button;
+    }
+}
+
+i32 main(string[] args) {
+    if (Window::waitAnyEvent() != null) {
+        return 1;
+    }
+    Window a = Window::open("Cres M6 A", 320, 180);
+    Window b = Window::open("Cres M6 B", 320, 180);
+    i32 button = a.addButton("A");
+    if (b.addButton("B") != button || a.windowId() == b.windowId()) {
+        return 2;
+    }
+    a.show();
+    b.show();
+    if (!Test::test_windows(button)) {
+        return 3;
+    }
+    if (!Check::click(Window::waitAnyEvent(), a.windowId(), button) ||
+        !Check::click(Window::waitAnyEvent(), b.windowId(), button) ||
+        !Check::click(Window::waitAnyEvent(), a.windowId(), button)) {
+        return 4;
+    }
+    print("routed");
+    if (!Check::click(Window::waitAnyEvent(), b.windowId(), button) || a.waitEvent() != null) {
+        return 5;
+    }
+    b.setText(button, "Weiter");
+    if (b.getText(button) != "Weiter" || Window::waitAnyEvent() != null) {
+        return 6;
+    }
+    Window c = Window::open("Cres M6 C", 320, 180);
+    i32 field = c.addTextBox("");
+    Window d = Window::open("Cres M6 D", 320, 180);
+    i32 other = d.addTextBox("");
+    c.setText(field, "first");
+    d.setText(other, "second");
+    GuiEvent? local = d.waitEvent();
+    GuiEvent? remaining = Window::waitAnyEvent();
+    if (local == null || local.windowId != d.windowId() ||
+        remaining == null || remaining.windowId != c.windowId()) {
+        return 7;
+    }
+    d.close();
+    c.setText(field, "pending");
+    c.close();
+    if (c.windowId() == a.windowId() || Window::waitAnyEvent() != null) {
+        return 8;
+    }
+    print("closed");
+    return 0;
+}

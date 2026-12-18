@@ -1,0 +1,15 @@
+# Erwartet: Ausgabe "styles"; Exit-Code 0
+name: styletest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources: [src]
+native: true
+nativeLibraries:
+  - name: style_test
+    sources: [native/styles.c]
+    libsWindows: [user32, uxtheme]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

@@ -1,0 +1,22 @@
+using creslib.gui.win32.Window;
+
+extern("style_test") class Test {
+public:
+    static bool test_styles();
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Darstellung", 400, 300);
+    discard window.addTextBox("München");
+    discard window.addButton("Übernehmen");
+    discard window.addCheckBox("Aktiv");
+    i32 list = window.addComboBox();
+    discard window.addItem(list, "Deutsch");
+    window.setSelectedIndex(list, 0);
+    window.show();
+    if (!Test::test_styles()) {
+        return 1;
+    }
+    print("styles");
+    return 0;
+}

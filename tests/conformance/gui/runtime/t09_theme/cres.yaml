@@ -1,0 +1,15 @@
+# Erwartet: Ausgabe "system\nthemes\nclosed"; Exit-Code 0
+name: themetest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources: [src]
+native: true
+nativeLibraries:
+  - name: theme_test
+    sources: [native/theme.c]
+    libsWindows: [user32, gdi32, advapi32, uxtheme]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true
