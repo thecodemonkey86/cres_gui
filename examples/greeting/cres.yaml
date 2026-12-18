@@ -1,0 +1,10 @@
+name: greeting
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+dependencies:
+  - name: creslib.gui
+    path: ../..
+    allowNative: true

@@ -1,0 +1,16 @@
+# Erwartet: Ausgabe "layout\ntab"; Exit-Code 0
+name: layouttest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: layout_test
+    sources: [native/layouts.c]
+    libsWindows: [user32, gdi32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

@@ -1,0 +1,43 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("gui_test") class Test {
+public:
+    static bool test_post_events(i32 id);
+    static bool test_label(i32 id);
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres GUI Test", 400, 180);
+    i32 label = window.addLabel("Start");
+    i32 button = window.addButton("Test");
+    if (!Test::test_post_events(button)) {
+        return 1;
+    }
+    for (i32 i = 0; i < 2; i++) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null || event.kind != GuiEventKind::Click || event.widgetId != button) {
+            return 2;
+        }
+        print("click");
+    }
+    window.setText(label, "Grüße");
+    if (Test::test_label(label)) {
+        print("unicode");
+    }
+    try {
+        window.setText(0, "invalid");
+    } catch (GuiException e) {
+        if (e.nativeCode == 87) {
+            print("invalid id");
+        }
+    }
+    GuiEvent? last = window.waitEvent();
+    window.close();
+    if (last == null) {
+        print("closed");
+    }
+    return 0;
+}

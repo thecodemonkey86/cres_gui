@@ -1,0 +1,141 @@
+package creslib.gui.win32;
+
+extern("cresgui_win32") handle NativeWindow(cgw_free);
+extern("cresgui_win32") handle NativeText(cgw_text_free);
+
+extern("cresgui_win32") class Win32 {
+public:
+    static own NativeWindow? cgw_open(string title, i32 width, i32 height);
+    static i32 cgw_add(mut NativeWindow window, string text, i32 kind);
+    static i32 cgw_set_text(mut NativeWindow window, i32 id, string text);
+    static i32 cgw_set_enabled(mut NativeWindow window, i32 id, bool enabled);
+    static i32 cgw_set_focus(mut NativeWindow window, i32 id);
+    static own NativeText? cgw_get_text(mut NativeWindow window, i32 id);
+    static string cgw_text_value(NativeText text);
+    static i32 cgw_show(mut NativeWindow window);
+    static i32 cgw_wait(mut NativeWindow window);
+    static i32 cgw_close(mut NativeWindow window);
+    static i32 cgw_error();
+}
+
+export class GuiException : Exception {
+public:
+    i32 nativeCode;
+
+    constructor(string operation, i32 code) : base(operation) {
+        this.nativeCode = code;
+        this.message = operation + " (Win32 " + code.toString() + ")";
+    }
+}
+
+export enum GuiEventKind { Click, TextChanged }
+
+export class GuiEvent {
+public:
+    GuiEventKind kind;
+    i32 widgetId;
+
+    constructor(GuiEventKind kind, i32 widgetId) {
+        this.kind = kind;
+        this.widgetId = widgetId;
+    }
+}
+
+export class Window {
+private:
+    NativeWindow handle;
+
+    constructor(own NativeWindow handle) {
+        this.handle = handle;
+    }
+
+    static i32 check(i32 result, string operation) {
+        if (result < 0) {
+            throw new GuiException(operation, Win32::cgw_error());
+        }
+        return result;
+    }
+
+public:
+    // Außenmaße bei 96 DPI. Das Fenster wächst bei Bedarf mit dem Inhalt.
+    static own Window open(string title, i32 width, i32 height) {
+        NativeWindow? window = Win32::cgw_open(title, width, height);
+        if (window == null) {
+            throw new GuiException("open", Win32::cgw_error());
+        }
+        return new Window(window);
+    }
+
+    i32 addLabel(string text) mut {
+        const i32 widgetLabel = 1;
+        return Window::check(Win32::cgw_add(mut handle, text, widgetLabel), "addLabel");
+    }
+
+    i32 addButton(string text) mut {
+        const i32 widgetButton = 2;
+        return Window::check(Win32::cgw_add(mut handle, text, widgetButton), "addButton");
+    }
+
+    // Erweitert die aktuelle Buttonzeile. Ohne vorangehenden Button gilt Fehler 87.
+    i32 addButtonBeside(string text) mut {
+        const i32 widgetButtonBeside = 4;
+        return Window::check(Win32::cgw_add(mut handle, text, widgetButtonBeside), "addButtonBeside");
+    }
+
+    // Der Anfangstext löst kein TextChanged aus.
+    i32 addTextBox(string initialText) mut {
+        const i32 widgetTextBox = 3;
+        return Window::check(Win32::cgw_add(mut handle, initialText, widgetTextBox), "addTextBox");
+    }
+
+    string getText(i32 id) mut {
+        NativeText? text = Win32::cgw_get_text(mut handle, id);
+        if (text == null) {
+            throw new GuiException("getText", Win32::cgw_error());
+        }
+        // Cres kopiert den String, danach gibt NativeText den Puffer frei.
+        return Win32::cgw_text_value(text);
+    }
+
+    // Nur TextBox meldet TextChanged, auch bei programmgesteuertem Setzen.
+    void setText(i32 id, string text) mut {
+        discard Window::check(Win32::cgw_set_text(mut handle, id, text), "setText");
+    }
+
+    void setEnabled(i32 id, bool enabled) mut {
+        discard Window::check(Win32::cgw_set_enabled(mut handle, id, enabled), "setEnabled");
+    }
+
+    // Nach show() für aktive Buttons und Textfelder.
+    void setFocus(i32 id) mut {
+        discard Window::check(Win32::cgw_set_focus(mut handle, id), "setFocus");
+    }
+
+    void show() mut {
+        discard Window::check(Win32::cgw_show(mut handle), "show");
+    }
+
+    // Liefert Ereignisse in Eingangsreihenfolge. Nach dem Schließen immer null.
+    own GuiEvent? waitEvent() mut {
+        i32 result = Window::check(Win32::cgw_wait(mut handle), "waitEvent");
+        if (result == 0) {
+            return null;
+        }
+        // cgw_wait reserviert die unteren 16 Bit für die Widget-ID.
+        const i32 idRange = 65536;
+        const i32 eventClick = 1;
+        const i32 eventTextChanged = 2;
+        if (result / idRange == eventClick) {
+            return new GuiEvent(GuiEventKind::Click, result % idRange);
+        }
+        if (result / idRange == eventTextChanged) {
+            return new GuiEvent(GuiEventKind::TextChanged, result % idRange);
+        }
+        throw new GuiException("waitEvent: unknown event kind", 13);
+    }
+
+    // Mehrfaches Schließen ist zulässig.
+    void close() mut {
+        discard Window::check(Win32::cgw_close(mut handle), "close");
+    }
+}

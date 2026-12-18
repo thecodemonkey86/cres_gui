@@ -1,0 +1,16 @@
+# Erwartet: Ausgabe "text\nkeyboard\ncopy"; Exit-Code 0
+name: texttest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: text_test
+    sources: [native/keyboard.c]
+    libsWindows: [user32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

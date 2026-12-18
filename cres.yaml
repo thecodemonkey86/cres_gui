@@ -1,0 +1,10 @@
+name: creslib.gui
+version: 0.1.0
+type: library
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: cresgui_win32
+    sources: [native/cresgui_win32.c]
+    libsWindows: [user32, gdi32]

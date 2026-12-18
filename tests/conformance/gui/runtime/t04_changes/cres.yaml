@@ -1,0 +1,16 @@
+# Erwartet: Ausgabe "focus\nchanges\nordered"; Exit-Code 0
+name: changetest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources:
+  - src
+native: true
+nativeLibraries:
+  - name: change_test
+    sources: [native/changes.c]
+    libsWindows: [user32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

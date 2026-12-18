@@ -1,0 +1,22 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres GUI", 420, 200);
+    i32 label = window.addLabel("Bereit");
+    i32 button = window.addButton("Klick mich");
+    window.show();
+    i32 clicks = 0;
+    while (true) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null) {
+            break;
+        }
+        if (event.kind == GuiEventKind::Click && event.widgetId == button) {
+            clicks++;
+            window.setText(label, "Klicks gezählt: " + clicks.toString());
+        }
+    }
+    return 0;
+}

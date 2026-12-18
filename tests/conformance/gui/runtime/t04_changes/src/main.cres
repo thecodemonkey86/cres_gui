@@ -1,0 +1,88 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("change_test") class Test {
+public:
+    static bool test_begin(i32 field, i32 button);
+    static bool test_state(i32 focus, bool enabled);
+    static void test_type(bool erase);
+    static void test_click();
+}
+
+class Form {
+public:
+    static bool updateButton(mut Window window, i32 field, i32 button, string expected) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null || event.kind != GuiEventKind::TextChanged || event.widgetId != field) {
+            return false;
+        }
+        string name = window.getText(field);
+        window.setEnabled(button, name.trim() != "");
+        return name == expected;
+    }
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres Changes", 400, 220);
+    i32 label = window.addLabel("Name");
+    i32 field = window.addTextBox("");
+    i32 button = window.addButton("OK");
+    window.show();
+    window.setFocus(field);
+    if (!Test::test_begin(field, button)) {
+        return 1;
+    }
+    window.setFocus(button);
+    if (!Test::test_state(button, true)) {
+        return 2;
+    }
+    window.setEnabled(button, false);
+    if (!Test::test_state(field, false)) {
+        return 3;
+    }
+    try {
+        window.setFocus(button);
+        return 4;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 5;
+        }
+    }
+    print("focus");
+    window.setText(label, "Vorname");
+    window.setText(button, "Hallo");
+    Test::test_click();
+    Test::test_type(false);
+    if (!Form::updateButton(mut window, field, button, "A") || !Test::test_state(field, true)) {
+        return 6;
+    }
+    Test::test_type(true);
+    if (!Form::updateButton(mut window, field, button, "") || !Test::test_state(field, false)) {
+        return 7;
+    }
+    window.setText(field, "  ");
+    if (!Form::updateButton(mut window, field, button, "  ") || !Test::test_state(field, false)) {
+        return 8;
+    }
+    window.setText(field, "Ada");
+    if (!Form::updateButton(mut window, field, button, "Ada") || !Test::test_state(field, true)) {
+        return 9;
+    }
+    print("changes");
+    window.setText(field, "Ada");
+    Test::test_click();
+    if (!Form::updateButton(mut window, field, button, "Ada")) {
+        return 10;
+    }
+    GuiEvent? click = window.waitEvent();
+    if (click == null || click.kind != GuiEventKind::Click || click.widgetId != button) {
+        return 11;
+    }
+    if (window.waitEvent() != null) {
+        return 12;
+    }
+    print("ordered");
+    return 0;
+}

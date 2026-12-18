@@ -1,0 +1,43 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("layout_test") class Test {
+public:
+    static bool test_layout();
+    static bool test_tab();
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres Layout", 100, 80);
+    i32 field = window.addTextBox("Ada");
+    try {
+        discard window.addButtonBeside("Invalid");
+        return 1;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 2;
+        }
+    }
+    i32 first = window.addButton("OK");
+    i32 second = window.addButtonBeside("Reset");
+    discard window.addButtonBeside("Cancel");
+    discard window.addButton("Next");
+    window.show();
+    window.setFocus(field);
+    window.setText(first, "Apply all changes");
+    if (!Test::test_layout()) {
+        return 3;
+    }
+    print("layout");
+    if (!Test::test_tab()) {
+        return 4;
+    }
+    GuiEvent? click = window.waitEvent();
+    if (click == null || click.kind != GuiEventKind::Click || click.widgetId != second) {
+        return 5;
+    }
+    print("tab");
+    return 0;
+}

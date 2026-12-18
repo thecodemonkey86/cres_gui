@@ -1,0 +1,68 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("text_test") class Test {
+public:
+    static bool test_keyboard(i32 field, i32 button);
+    static bool test_focus(i32 id);
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres Text Test", 400, 220);
+    i32 label = window.addLabel("Name");
+    i32 field = window.addTextBox("Grüße 😀");
+    i32 button = window.addButton("OK");
+    string saved = window.getText(field);
+    if (saved != "Grüße 😀" || window.getText(label) != "Name" || window.getText(button) != "OK") {
+        return 1;
+    }
+    string value = "äöü😀";
+    for (i32 i = 0; i < 12; i++) {
+        value = value + value;
+    }
+    window.setText(field, value);
+    for (i32 i = 0; i < 16; i++) {
+        if (window.getText(field) != value) {
+            return 2;
+        }
+    }
+    window.setText(field, "");
+    if (window.getText(field) != "") {
+        return 3;
+    }
+    try {
+        discard window.getText(button + 1);
+        return 4;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 5;
+        }
+    }
+    print("text");
+    window.show();
+    if (!Test::test_keyboard(field, button)) {
+        return 6;
+    }
+    // Zwei setText-Aufrufe und die Eingabe von A gehen dem Klick voraus.
+    for (i32 i = 0; i < 3; i++) {
+        GuiEvent? change = window.waitEvent();
+        if (change == null || change.kind != GuiEventKind::TextChanged || change.widgetId != field) {
+            return 10;
+        }
+    }
+    GuiEvent? event = window.waitEvent();
+    if (event == null || event.kind != GuiEventKind::Click || event.widgetId != button) {
+        return 7;
+    }
+    if (!Test::test_focus(button) || window.getText(field) != "A") {
+        return 8;
+    }
+    print("keyboard");
+    if (window.waitEvent() != null || saved != "Grüße 😀") {
+        return 9;
+    }
+    print("copy");
+    return 0;
+}

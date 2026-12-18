@@ -1,0 +1,37 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("event_test") class Test {
+public:
+    static bool test_queue_events(i32 first, i32 label, i32 second);
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres Event Test", 400, 200);
+    i32 label = window.addLabel("Status");
+    i32 a = window.addButton("A");
+    i32 b = window.addButton("B");
+    if (!Test::test_queue_events(b, label, a)) {
+        return 1;
+    }
+    GuiEvent? first = window.waitEvent();
+    if (first == null || first.kind != GuiEventKind::Click || first.widgetId != b) {
+        return 2;
+    }
+    GuiEvent? second = window.waitEvent();
+    if (second == null || second.kind != GuiEventKind::Click || second.widgetId != a) {
+        return 3;
+    }
+    if (window.waitEvent() != null) {
+        return 4;
+    }
+    print("ordered");
+    window.close();
+    window.close();
+    if (window.waitEvent() != null) {
+        return 5;
+    }
+    print("closed");
+    return 0;
+}

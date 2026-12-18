@@ -1,0 +1,33 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+i32 main(string[] args) {
+    Window window = Window::open("Begrüßung", 420, 240);
+    discard window.addLabel("Name");
+    i32 nameField = window.addTextBox("");
+    i32 greet = window.addButton("Begrüßen");
+    i32 clear = window.addButtonBeside("Leeren");
+    i32 output = window.addLabel("");
+    window.setEnabled(greet, false);
+    window.show();
+    window.setFocus(nameField);
+    while (true) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null) {
+            break;
+        }
+        if (event.kind == GuiEventKind::TextChanged && event.widgetId == nameField) {
+            string input = window.getText(nameField).trim();
+            window.setEnabled(greet, input != "");
+        } else if (event.kind == GuiEventKind::Click && event.widgetId == greet) {
+            string name = window.getText(nameField).trim();
+            window.setText(output, "Hallo, " + name + "!");
+        } else if (event.kind == GuiEventKind::Click && event.widgetId == clear) {
+            window.setText(nameField, "");
+            window.setText(output, "");
+            window.setFocus(nameField);
+        }
+    }
+    return 0;
+}
