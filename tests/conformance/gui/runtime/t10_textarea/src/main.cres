@@ -1,0 +1,129 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.WindowTheme;
+using creslib.gui.win32.GuiException;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+extern("textarea_test") class Test {
+public:
+    static bool test_area(bool dark);
+    static bool test_scroll();
+    static void test_click();
+    static bool test_enter();
+    static bool test_tab(bool reverse);
+    static bool test_focus(i32 id);
+    static bool test_after_tab(i32 id);
+}
+
+class Events {
+public:
+    static bool expect(mut Window window, GuiEventKind kind, i32 id) {
+        GuiEvent? event = window.waitEvent();
+        return event != null && event.kind == kind && event.widgetId == id &&
+            event.windowId == window.windowId();
+    }
+
+    // Der Klick grenzt jeden Setter ab, auch wenn derselbe Text erneut gesetzt wird.
+    static bool oneChange(mut Window window, i32 area, i32 button) {
+        Test::test_click();
+        return Events::expect(mut window, GuiEventKind::TextChanged, area) &&
+            Events::expect(mut window, GuiEventKind::Click, button);
+    }
+}
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres TextArea", 420, 350);
+    i32 before = window.addButton("Vorher");
+    try {
+        discard window.addTextArea("", 0);
+        return 1;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 2;
+        }
+    }
+    i32 area = window.addTextArea("Ü😀\n日本語\r\n\n", 4);
+    try {
+        discard window.addTextArea("", 1);
+        return 3;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 4;
+        }
+    }
+    i32 after = window.addButton("Weiter");
+    discard window.addButtonBeside("Zurück");
+    discard window.addButton("Ende");
+    window.show();
+    window.setFocus(area);
+    window.setTheme(WindowTheme::Dark);
+    if (!Test::test_area(window.isDarkMode())) {
+        return 5;
+    }
+    window.setTheme(WindowTheme::Light);
+    window.setEnabled(area, false);
+    if (!Test::test_focus(after)) {
+        return 6;
+    }
+    try {
+        window.setFocus(area);
+        return 7;
+    } catch (GuiException e) {
+        if (e.nativeCode != 87) {
+            return 8;
+        }
+    }
+    window.setEnabled(area, true);
+    window.setFocus(area);
+    print("layout");
+
+    // Ein Klick vor dem ersten Setter deckt Ereignisse beim Erzeugen auf.
+    Test::test_click();
+    if (!Events::expect(mut window, GuiEventKind::Click, after) ||
+        window.getText(area) != "Ü😀\n日本語\n\n") {
+        return 9;
+    }
+    string large = "0123456789012345678901234567890123456789ä😀\n";
+    for (i32 i = 0; i < 11; i++) {
+        large = large + large;
+    }
+    window.setText(area, large);
+    if (!Events::oneChange(mut window, area, after) ||
+        window.getText(area) != large || !Test::test_scroll()) {
+        return 10;
+    }
+    // Auch nach mehr als 64 KiB muss noch eine Tastatureingabe möglich sein.
+    if (!Test::test_enter() || !Events::expect(mut window, GuiEventKind::TextChanged, area) ||
+        window.getText(area) != large + "\n") {
+        return 11;
+    }
+    window.setText(area, "");
+    if (!Events::oneChange(mut window, area, after) || window.getText(area) != "") {
+        return 12;
+    }
+    print("text");
+    window.setText(area, "\nA\r\nB");
+    if (!Events::oneChange(mut window, area, after) || window.getText(area) != "\nA\nB") {
+        return 13;
+    }
+    window.setText(area, "\nA\r\nB");
+    if (!Events::oneChange(mut window, area, after)) {
+        return 14;
+    }
+    print("events");
+    if (!Test::test_enter() || !Events::expect(mut window, GuiEventKind::TextChanged, area) ||
+        window.getText(area) != "\nA\nB\n" || !Test::test_focus(area)) {
+        return 15;
+    }
+    if (!Test::test_tab(false) || !Events::expect(mut window, GuiEventKind::Click, after) ||
+        !Test::test_after_tab(after)) {
+        return 16;
+    }
+    window.setFocus(area);
+    if (!Test::test_tab(true) || !Events::expect(mut window, GuiEventKind::Click, after) ||
+        !Test::test_after_tab(before) || window.getText(area) != "\nA\nB\n") {
+        return 17;
+    }
+    print("keyboard");
+    return 0;
+}

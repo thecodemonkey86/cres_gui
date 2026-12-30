@@ -1,0 +1,35 @@
+using creslib.gui.win32.Window;
+using creslib.gui.win32.GuiEvent;
+using creslib.gui.win32.GuiEventKind;
+
+i32 main(string[] args) {
+    Window window = Window::open("Cres – Texteditor", 640, 440);
+    string sample = "Meine Notizen\n\nHeute möchte ich …";
+    i32 area = window.addTextArea(sample, 5);
+    i32 status = window.addLabel(sample.length.toString() + " Zeichen");
+    i32 reset = window.addButton("Beispiel wiederherstellen");
+    i32 clear = window.addButtonBeside("Leeren");
+    window.setEnabled(reset, false);
+    window.show();
+    window.setFocus(area);
+    while (true) {
+        GuiEvent? event = window.waitEvent();
+        if (event == null) {
+            break;
+        }
+        if (event.kind == GuiEventKind::TextChanged && event.widgetId == area) {
+            string text = window.getText(area);
+            window.setText(status, text.length.toString() + " Zeichen");
+            window.setEnabled(clear, text != "");
+            window.setEnabled(reset, text != sample);
+        } else if (event.kind == GuiEventKind::Click) {
+            if (event.widgetId == clear) {
+                window.setText(area, "");
+            } else if (event.widgetId == reset) {
+                window.setText(area, sample);
+            }
+            window.setFocus(area);
+        }
+    }
+    return 0;
+}

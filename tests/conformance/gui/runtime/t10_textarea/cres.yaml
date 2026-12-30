@@ -1,0 +1,15 @@
+# Erwartet: Ausgabe "layout\ntext\nevents\nkeyboard"; Exit-Code 0
+name: textareatest
+version: 0.1.0
+type: executable
+main: src/main.cres
+sources: [src]
+native: true
+nativeLibraries:
+  - name: textarea_test
+    sources: [native/textarea.c]
+    libsWindows: [user32, gdi32]
+dependencies:
+  - name: creslib.gui
+    path: ../../../../..
+    allowNative: true

@@ -88,19 +88,23 @@ Die Titelleiste und die nativen Steuerelemente verwenden die auf dem jeweiligen 
 
 **Abnahme** — Windows Build 26300, MSVC x64. Alle neun Tests bestehen mit `cresc` und `crescc`. Alle fünf Beispiele bestehen `cresc check` und `crescc build`. `t09_theme` prüft die Systemvorgabe, Windows-Änderungsmeldungen, unabhängige Fenster, Feldfarben, Fokus, Inhalte und Ereignisreihenfolge. Sichtprüfung von `examples/theme` bei 100 % mit hellem Systemdesign, erzwungenem Dunkelmodus, geöffneter Liste, deaktivierten Elementen und Rückkehr zur Automatik bestanden. Ein echter Wechsel des Windows-App-Designs und hoher Kontrast wurden nicht am Desktop getestet.
 
-## Zweite Etappe – Ein kleiner Texteditor (Vorschlag)
+## Zweite Etappe – Ein kleiner Texteditor
 
-In `examples/editor` eine UTF-8-Textdatei öffnen, bearbeiten und unter einem gewählten Namen speichern. Beim Schließen oder Öffnen einer anderen Datei bleiben ungespeicherte Änderungen geschützt. Dateizugriff und Änderungsstatus gehören ins Cres-Beispiel. Die Win32-Anbindung stellt Steuerelemente, Dialoge und Ereignisse bereit. Alle folgenden API-Namen sind Vorschläge.
+Ziel ist, in `examples/editor` eine UTF-8-Textdatei zu öffnen, zu bearbeiten und unter einem gewählten Namen zu speichern. Beim Schließen oder Öffnen einer anderen Datei sollen ungespeicherte Änderungen geschützt bleiben. Dateizugriff und Änderungsstatus gehören ins Cres-Beispiel. Die Win32-Anbindung stellt Steuerelemente, Dialoge und Ereignisse bereit. Die API-Namen der geplanten Meilensteine sind Vorschläge.
 
 M9 und M10 lassen sich unabhängig entwickeln. M11 verbindet beide zum vollständigen Arbeitsablauf. M12 ergänzt die Bedienung über Menü und Tastatur. Die bisherigen Beispiele sollen unverändert funktionieren.
 
-## M9 – Mehrzeiliges Textfeld und flexible Höhe (geplant)
+## M9 – Mehrzeiliges Textfeld und flexible Höhe (abgeschlossen)
 
-- `addTextArea(initialText, minRows)` ergänzt die vertikale Anordnung. Zunächst darf ein Feld pro Fenster die freie Höhe nutzen. Die übrigen Zeilen behalten ihre Höhe. Eine zweite Textfläche oder weniger als eine Zeile führt zu Fehler 87.
-- Enter fügt einen Zeilenumbruch ein, Tab und Umschalt+Tab wechseln den Fokus. Lange Texte lassen sich vertikal scrollen. Cres liest Zeilenumbrüche als LF und akzeptiert beim Setzen LF und CRLF.
-- `getText`, `setText`, Fokus, Aktivierung und Design wie beim einzeiligen Feld unterstützen. Erzeugen bleibt ereignislos. Ein erfolgreiches `setText` meldet genau ein `TextChanged`. Beim mehrzeiligen Win32-Edit diese Meldung auch dann sicherstellen, wenn `WM_SETTEXT` kein `EN_CHANGE` auslöst.
+`addTextArea(initialText, minRows)` erzeugt eine Textfläche mit mindestens `minRows` Textzeilen. Sie erhält die freie Höhe des Fensters. Alle anderen Zeilen behalten ihre Höhe. Eine zweite Textfläche im selben Fenster, weniger als eine Zeile oder eine Mindestzeilenzahl mit mehr als 32 767 Pixeln Texthöhe führt zu einer `GuiException` mit Code 87.
 
-**Abnahme** — `t10_textarea` prüft Unicode, beide Zeilenenden, mehr als 64 KiB Text, Ereignisse und Tastaturbedienung. Bei 96, 144 und 192 DPI bleiben an der Mindestgröße alle Buttonzeilen sichtbar. Beim Vergrößern wächst die Textfläche. `examples/editor` zeigt das Feld und eine Buttonzeile.
+Enter fügt einen Zeilenumbruch ein. Tab und Umschalt+Tab wechseln den Fokus. Lange Zeilen werden am Feldrand umbrochen, längere Texte lassen sich vertikal scrollen. Anfangstext und `setText` akzeptieren LF und CRLF. `getText` liefert LF und behält nur die eingegebenen Zeilenumbrüche bei. Das Erzeugen bleibt ereignislos. Jedes erfolgreiche `setText` meldet genau ein `TextChanged`, auch bei unverändertem Text. Fokus, Aktivierung und Design funktionieren wie bei `addTextBox`.
+
+**Abnahme bestanden** — Unter Windows Build 26300 mit MSVC x64 bestehen alle zehn Laufzeittests mit `cresc run` und `crescc run`. Alle sechs Beispiele bestehen `cresc check` und `crescc build`.
+
+`t10_textarea` prüft Unicode, gemischte Zeilenenden, Eingabe nach mehr als 64 KiB, Scrollen, Ereignisse, Fokus und Tastaturbedienung. Bei simulierten 96, 144 und 192 DPI bleiben an der Mindestgröße vier Textzeilen und alle Buttonzeilen sichtbar. Beim Vergrößern wächst nur die Textfläche. Wie `t05_layout` misst nun auch `t08_styles` im DPI-Kontext des Fensters, damit Windows bei 125 % Skalierung die gemessenen Pixelwerte nicht umrechnet.
+
+**Sichtprüfung** — Im Editor bei 125 % und hellem Windows-Design waren Beispieltext, Zeichenanzahl und beide Buttons sichtbar. Enter erhöhte die Zeichenanzahl um eins und aktivierte „Beispiel wiederherstellen“. Tab und Umschalt+Tab wechselten den Fokus in beide Richtungen. Die Mindestgröße wurde automatisiert geprüft. Reale 150 % und 200 %, ein Wechsel des Windows-App-Designs und hoher Kontrast bleiben offen.
 
 ## M10 – Speichern unter und Dateifilter (geplant)
 

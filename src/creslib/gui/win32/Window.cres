@@ -7,6 +7,7 @@ extern("cresgui_win32") class Win32 {
 public:
     static own NativeWindow? cgw_open(string title, i32 width, i32 height);
     static i32 cgw_add(mut NativeWindow window, string text, i32 kind);
+    static i32 cgw_add_text_area(mut NativeWindow window, string text, i32 minRows);
     static i32 cgw_checked(mut NativeWindow window, i32 id);
     static i32 cgw_set_checked(mut NativeWindow window, i32 id, bool value);
     static i32 cgw_add_item(mut NativeWindow window, i32 id, string text);
@@ -107,6 +108,12 @@ public:
         return Window::check(Win32::cgw_add(mut handle, initialText, widgetTextBox), "addTextBox");
     }
 
+    // Eine Textfläche pro Fenster. Sie erhält die freie Höhe und mindestens
+    // minRows Textzeilen. Eingabe mit LF oder CRLF, getText liefert LF.
+    i32 addTextArea(string initialText, i32 minRows) mut {
+        return Window::check(Win32::cgw_add_text_area(mut handle, initialText, minRows), "addTextArea");
+    }
+
     i32 addCheckBox(string text) mut {
         const i32 widgetCheckBox = 5;
         return Window::check(Win32::cgw_add(mut handle, text, widgetCheckBox), "addCheckBox");
@@ -160,7 +167,7 @@ public:
         return Win32::cgw_text_value(text);
     }
 
-    // Nur TextBox meldet TextChanged, auch bei programmgesteuertem Setzen.
+    // TextBox und TextArea melden je ein TextChanged, auch bei gleichem Text.
     void setText(i32 id, string text) mut {
         discard Window::check(Win32::cgw_set_text(mut handle, id, text), "setText");
     }

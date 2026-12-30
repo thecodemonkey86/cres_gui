@@ -15,7 +15,7 @@
 
 // Numeric values shared with Window.cres. Zero means uninitialized/closed.
 typedef enum { WIDGET_LABEL = 1, WIDGET_BUTTON = 2, WIDGET_TEXTBOX = 3, WIDGET_BUTTON_BESIDE = 4,
-               WIDGET_CHECKBOX = 5, WIDGET_COMBOBOX = 6 } WidgetKind;
+               WIDGET_CHECKBOX = 5, WIDGET_COMBOBOX = 6, WIDGET_TEXTAREA = 7 } WidgetKind;
 typedef enum { EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_CHECKED_CHANGED = 3,
                EVENT_SELECTION_CHANGED = 4 } EventKind;
 
@@ -42,6 +42,8 @@ typedef struct Window {
     Theme theme;
     bool dark;
     int margin, gap, row_height;
+    int line_height, area_rows, min_client_height;
+    bool setting_area;
     SIZE minimum;
     Event *first, *last;
     DWORD event_error;
@@ -103,9 +105,47 @@ static bool is_button(WidgetKind kind) {
     return kind == WIDGET_BUTTON || kind == WIDGET_BUTTON_BESIDE;
 }
 
+static bool is_edit(WidgetKind kind) {
+    return kind == WIDGET_TEXTBOX || kind == WIDGET_TEXTAREA;
+}
+
+// Multiline EDIT needs CRLF for hard line breaks. Expand only bare LF.
+static wchar_t *widget_text(WidgetKind kind, const char *text) {
+    wchar_t *caption = wide(text);
+    if (!caption || kind != WIDGET_TEXTAREA) return caption;
+    size_t length = 0, extra = 0;
+    while (caption[length]) {
+        if (caption[length] == L'\n' && (!length || caption[length - 1] != L'\r')) ++extra;
+        ++length;
+    }
+    if (!extra) return caption;
+    if (length + extra >= INT_MAX) {
+        free(caption);
+        fail(ERROR_ARITHMETIC_OVERFLOW);
+        return NULL;
+    }
+    wchar_t *expanded = realloc(caption, (length + extra + 1) * sizeof(*caption));
+    if (!expanded) {
+        free(caption);
+        fail(ERROR_OUTOFMEMORY);
+        return NULL;
+    }
+    size_t dest = length + extra;
+    expanded[dest] = 0;
+    while (extra) {
+        wchar_t ch = expanded[--length];
+        expanded[--dest] = ch;
+        if (ch == L'\n' && (!length || expanded[length - 1] != L'\r')) {
+            expanded[--dest] = L'\r';
+            --extra;
+        }
+    }
+    return expanded;
+}
+
 static void style_child(Window *window, HWND child, HFONT font) {
     SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
-    if (widget_kind(child) == WIDGET_TEXTBOX) {
+    if (is_edit(widget_kind(child))) {
         int inset = MulDiv(6, window->dpi, 96);
         SendMessageW(child, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(inset, inset));
     }
@@ -132,6 +172,7 @@ static void update_font(Window *window, UINT dpi) {
     window->gap = max(MulDiv(8, dpi, 96), tm.tmHeight / 2);
     window->margin = max(MulDiv(20, dpi, 96), 2 * window->gap);
     window->row_height = max(MulDiv(32, dpi, 96), tm.tmHeight + 2 * window->gap);
+    window->line_height = max(1, tm.tmHeight);
     for (int id = 1; id <= window->count; ++id)
         style_child(window, GetDlgItem(window->hwnd, id), font);
     if (old) DeleteObject(old);
@@ -145,6 +186,11 @@ static int row_end(Window *window, int first) {
     return end;
 }
 
+// Keep the padding of a single-line field and add one font height per extra line.
+static int area_height(Window *window) {
+    return window->row_height + (window->area_rows - 1) * window->line_height;
+}
+
 static void measure(Window *window) {
     HWND hwnd = window->hwnd;
     HDC dc = GetDC(hwnd);
@@ -154,8 +200,8 @@ static void measure(Window *window) {
     for (int first = 1; first <= window->count;) {
         int end = row_end(window, first);
         if (first > 1) height += window->gap;
-        height += window->row_height;
         WidgetKind kind = widget_kind(GetDlgItem(hwnd, first));
+        height += kind == WIDGET_TEXTAREA ? area_height(window) : window->row_height;
         if (is_button(kind) || kind == WIDGET_CHECKBOX) {
             int cell = MulDiv(80, window->dpi, 96);
             for (int id = first; id < end; ++id) {
@@ -178,6 +224,7 @@ static void measure(Window *window) {
     }
     SelectObject(dc, previous);
     ReleaseDC(hwnd, dc);
+    window->min_client_height = height;
     RECT frame = {0, 0, width + 2 * window->margin, height};
     AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, window->dpi);
     window->minimum.cx = frame.right - frame.left;
@@ -191,15 +238,18 @@ static void layout(Window *window) {
     for (int first = 1; first <= window->count;) {
         int end = row_end(window, first);
         int columns = end - first;
+        WidgetKind kind = widget_kind(GetDlgItem(window->hwnd, first));
+        int height = window->row_height;
+        if (kind == WIDGET_TEXTAREA)
+            height = area_height(window) + max(0, rect.bottom - window->min_client_height);
         int available = rect.right - 2 * window->margin - (columns - 1) * window->gap;
         int x = window->margin;
         for (int id = first; id < end; ++id) {
             int width = max(1, available / (end - id));
             HWND child = GetDlgItem(window->hwnd, id);
             // The combo height includes its popup. Only the closed field occupies a row.
-            int rows = widget_kind(child) == WIDGET_COMBOBOX ? 8 : 1;
-            MoveWindow(child, x, y, width, rows * window->row_height, TRUE);
-            if (rows > 1) {
+            MoveWindow(child, x, y, width, kind == WIDGET_COMBOBOX ? 8 * height : height, TRUE);
+            if (kind == WIDGET_COMBOBOX) {
                 // Account for the actual theme border around the selection field.
                 RECT bounds;
                 int field = (int)SendMessageW(child, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
@@ -212,7 +262,7 @@ static void layout(Window *window) {
             available -= width;
             x += width + window->gap;
         }
-        y += window->row_height + window->gap;
+        y += height + window->gap;
         first = end;
     }
 }
@@ -263,7 +313,7 @@ static bool use_dark(Theme theme) {
 static void theme_child(HWND child, bool dark) {
     WidgetKind kind = widget_kind(child);
     if (kind == WIDGET_LABEL) return;
-    const wchar_t *name = kind == WIDGET_COMBOBOX || kind == WIDGET_TEXTBOX
+    const wchar_t *name = kind == WIDGET_COMBOBOX || is_edit(kind)
         ? L"DarkMode_CFD" : L"DarkMode_Explorer";
     SetWindowTheme(child, dark ? name : NULL, NULL);
     if (kind == WIDGET_COMBOBOX) {
@@ -342,7 +392,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             WidgetKind kind = widget_kind((HWND)lp);
             SetTextColor((HDC)wp, IsWindowEnabled((HWND)lp) ? RGB(245,245,245) : RGB(170,170,170));
             return (LRESULT)dark_brush((HDC)wp, msg == WM_CTLCOLORLISTBOX ||
-                kind == WIDGET_TEXTBOX || kind == WIDGET_COMBOBOX);
+                is_edit(kind) || kind == WIDGET_COMBOBOX);
         }
         break;
     case WM_SIZE:
@@ -353,11 +403,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (lp && LOWORD(wp) && LOWORD(wp) <= window->count &&
             GetDlgItem(hwnd, LOWORD(wp)) == (HWND)lp) {
             HWND child = (HWND)lp;
-            LONG_PTR kind = GetWindowLongPtrW(child, GWLP_USERDATA);
-            if (is_button((WidgetKind)kind) && HIWORD(wp) == BN_CLICKED && IsWindowEnabled(child)) {
+            WidgetKind kind = widget_kind(child);
+            if (is_button(kind) && HIWORD(wp) == BN_CLICKED && IsWindowEnabled(child)) {
                 enqueue(window, EVENT_CLICK, LOWORD(wp));
-            } else if (kind == WIDGET_TEXTBOX && HIWORD(wp) == EN_CHANGE) {
-                // Single-line EDIT also sends this for SetWindowTextW.
+            } else if (is_edit(kind) && HIWORD(wp) == EN_CHANGE &&
+                       !(kind == WIDGET_TEXTAREA && window->setting_area)) {
                 enqueue(window, EVENT_TEXT_CHANGED, LOWORD(wp));
             } else if (kind == WIDGET_CHECKBOX && HIWORD(wp) == BN_CLICKED && IsWindowEnabled(child)) {
                 enqueue(window, EVENT_CHECKED_CHANGED, LOWORD(wp));
@@ -476,8 +526,7 @@ static HANDLE controls_context(void) {
     return handle == INVALID_HANDLE_VALUE ? NULL : handle;
 }
 
-int32_t cgw_add(void *handle, const char *text, int32_t kind) {
-    Window *window = handle;
+static int32_t add_widget(Window *window, const char *text, WidgetKind kind, int32_t min_rows) {
     if (!valid(window)) return -1;
     if (window->count >= 65535) return fail(ERROR_TOO_MANY_CMDS);
     const wchar_t *className;
@@ -507,14 +556,20 @@ int32_t cgw_add(void *handle, const char *text, int32_t kind) {
         className = L"EDIT";
         style |= WS_TABSTOP | ES_AUTOHSCROLL;
         break;
+    case WIDGET_TEXTAREA:
+        if (window->area_rows || min_rows < 1 || min_rows > SHRT_MAX / window->line_height)
+            return fail(ERROR_INVALID_PARAMETER);
+        className = L"EDIT";
+        style |= WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN;
+        break;
     default:
         return fail(ERROR_INVALID_PARAMETER);
     }
-    wchar_t *caption = wide(text);
+    wchar_t *caption = widget_text(kind, text);
     if (!caption) return -1;
     int id = window->count + 1;
     DPI_AWARENESS_CONTEXT old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(window->hwnd));
-    DWORD exStyle = kind == WIDGET_TEXTBOX ? WS_EX_CLIENTEDGE : 0;
+    DWORD exStyle = is_edit(kind) ? WS_EX_CLIENTEDGE : 0;
     if (!window->count && !window->controls_context) window->controls_context = controls_context();
     ULONG_PTR cookie;
     BOOL active = window->controls_context && ActivateActCtx(window->controls_context, &cookie);
@@ -531,12 +586,24 @@ int32_t cgw_add(void *handle, const char *text, int32_t kind) {
         DestroyWindow(child);
         return fail(error);
     }
+    if (kind == WIDGET_TEXTAREA) {
+        window->area_rows = min_rows;
+        SendMessageW(child, EM_SETLIMITTEXT, INT_MAX - 1, 0);
+    }
     window->count = id;
     if (window->dark) theme_child(child, true);
     HFONT font = window->font ? window->font : GetStockObject(DEFAULT_GUI_FONT);
     style_child(window, child, font);
     resize_form(window, NULL);
     return id;
+}
+
+int32_t cgw_add(void *handle, const char *text, int32_t kind) {
+    return add_widget(handle, text, (WidgetKind)kind, 0);
+}
+
+int32_t cgw_add_text_area(void *handle, const char *text, int32_t min_rows) {
+    return add_widget(handle, text, WIDGET_TEXTAREA, min_rows);
 }
 
 static HWND checked_widget(Window *window, int32_t id, WidgetKind expected) {
@@ -631,11 +698,15 @@ int32_t cgw_set_text(void *handle, int32_t id, const char *text) {
     HWND child = GetDlgItem(window->hwnd, id);
     WidgetKind kind = widget_kind(child);
     if (kind == WIDGET_COMBOBOX) return fail(ERROR_INVALID_PARAMETER);
-    wchar_t *caption = wide(text);
+    wchar_t *caption = widget_text(kind, text);
     if (!caption) return -1;
+    // Multiline EDIT can omit EN_CHANGE for WM_SETTEXT. Notify once on success.
+    window->setting_area = kind == WIDGET_TEXTAREA;
     BOOL ok = SetWindowTextW(child, caption);
+    window->setting_area = false;
     if (!ok) fail(GetLastError());
     free(caption);
+    if (ok && kind == WIDGET_TEXTAREA) enqueue(window, EVENT_TEXT_CHANGED, id);
     if (ok && (is_button(kind) || kind == WIDGET_CHECKBOX)) resize_form(window, NULL);
     return ok ? 0 : -1;
 }
@@ -688,6 +759,14 @@ void *cgw_get_text(void *handle, int32_t id) {
         return NULL;
     }
     buffer[copied] = 0;
+    if (widget_kind(child) == WIDGET_TEXTAREA) {
+        int dest = 0;
+        for (int i = 0; i < copied; ++i) {
+            if (buffer[i] == L'\r' && buffer[i + 1] == L'\n') continue;
+            buffer[dest++] = buffer[i];
+        }
+        buffer[dest] = 0;
+    }
     return take_utf8(buffer);
 }
 
@@ -773,6 +852,14 @@ static int64_t wait_event(Window *target) {
             HWND root = msg.hwnd ? GetAncestor(msg.hwnd, GA_ROOT) : NULL;
             Window *owner = windows;
             while (owner && owner->hwnd != root) owner = owner->next;
+            // Multiline EDIT requests all keys, including Tab, from IsDialogMessage.
+            if (owner && msg.message == WM_KEYDOWN && msg.wParam == VK_TAB &&
+                GetParent(msg.hwnd) == root && widget_kind(msg.hwnd) == WIDGET_TEXTAREA &&
+                !(GetKeyState(VK_CONTROL) & 0x8000)) {
+                HWND next = GetNextDlgTabItem(root, msg.hwnd, GetKeyState(VK_SHIFT) < 0);
+                if (next) SetFocus(next);
+                continue;
+            }
             if (owner && IsDialogMessageW(root, &msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
